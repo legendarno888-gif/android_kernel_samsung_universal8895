@@ -1,10 +1,22 @@
-name: Build Kernel dream2lte (LineageOS 24 + KSU-Next)
+name: Build Universal8895 Kernel (aosp17)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - aosp17-ksu-next
+    inputs:
+      device:
+        description: 'Устройство (dreamlte = S8, dream2lte = S8+, greatlte = Note 8)'
+        required: true
+        default: 'dream2lte'
+        type: choice
+        options:
+          - dreamlte
+          - dream2lte
+          - greatlte
+      use_ksu:
+        description: 'Встроить KernelSU Next?'
+        required: true
+        default: true
+        type: boolean
 
 jobs:
   build:
@@ -14,71 +26,66 @@ jobs:
       - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
+          # Не качаем битый сабмодуль backslashxx/KernelSU
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 python-is-python3 zip unzip wget
+          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf libelf-dev liblz4-tool libssl-dev libxml2 python2 python3 unzip zip device-tree-compiler
 
-      - name: Download Proton Clang
+      - name: Setup Toolchain (GCC 4.9 + Clang)
         run: |
-          git clone --depth=1 https://github.com clang
+          mkdir -p toolchain
+          git clone --depth=1 https://github.com toolchain/gcc64
+          git clone --depth=1 https://github.com toolchain/gcc32
+          git clone --depth=1 https://github.com toolchain/clang
 
-      - name: Configure defconfig (LMK + KSU-Next + OverlayFS)
+      - name: Clean broken KernelSU & Setup KernelSU Next
+        if: ${{ github.event.inputs.use_ksu == 'true' }}
         run: |
-          DEFCONFIG="arch/arm64/configs/exynos8895-dream2lte_defconfig"
-          
-          # Проверка, если defconfig называется иначе (например, lineage_dream2lte_defconfig)
-          if [ ! -f "$DEFCONFIG" ]; then
-            DEFCONFIG=$(find arch/arm64/configs -name "*dream2lte*defconfig" | head -n 1)
-          fi
-          echo "Using defconfig: $DEFCONFIG"
-          
-          # Отключаем ZRAM и включаем классический LMK под 4 ГБ ОЗУ
-          ./scripts/config --file $DEFCONFIG -d ZRAM -d ZSMALLOC -d CRYPTO_LZ4 -e ANDROID_LOW_MEMORY_KILLER
-          
-          # Включаем KPROBES, KernelSU и поддержку модулей (OverlayFS + tmpfs xattr)
-          ./scripts/config --file $DEFCONFIG \
-            -e KPROBES \
-            -e HAVE_KPROBES \
-            -e KPROBE_EVENTS \
-            -e KSU \
-            -e OVERLAY_FS \
-            -e TMPFS_XATTR \
-            -e TMPFS_POSIX_ACL
+          rm -rf KernelSU drivers/kernelsu
+          curl -LSs "https://githubusercontent.com" | bash -s next
 
-      - name: Compile Kernel
+      - name: Clean broken KernelSU (if KSU disabled)
+        if: ${{ github.event.inputs.use_ksu == 'false' }}
+        run: |
+          rm -rf KernelSU drivers/kernelsu
+          sed -i '/kernelsu/d' drivers/Makefile drivers/Kconfig || true
+
+      - name: Build Kernel
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
-          export PATH="$PWD/clang/bin:$PATH"
+          export KBUILD_BUILD_USER=legendarno
+          export KBUILD_BUILD_HOST=github-actions
+          export PATH="$PWD/toolchain/clang/bin:$PWD/toolchain/gcc64/bin:$PWD/toolchain/gcc32/bin:$PATH"
+
+          DEFCONFIG="exynos8895-${{ github.event.inputs.device }}_defconfig"
           
-          DEFCONFIG_NAME=$(basename $(find arch/arm64/configs -name "*dream2lte*defconfig" | head -n 1))
+          make O=out ARCH=arm64 $DEFCONFIG
           
-          make O=out ARCH=arm64 $DEFCONFIG_NAME
+          # Если включен KSU, принудительно активируем CONFIG_KSU
+          if [ "${{ github.event.inputs.use_ksu }}" == "true" ]; then
+            ./scripts/config --file out/.config -e CONFIG_KSU
+            make O=out ARCH=arm64 olddefconfig
+          fi
+
           make -j$(nproc --all) O=out \
             ARCH=arm64 \
             CC=clang \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnueabi- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            CLANG_TRIPLE=aarch64-linux-android- \
+            CROSS_COMPILE=aarch64-linux-android- \
+            CROSS_COMPILE_ARM32=arm-linux-androideabi-
 
-      - name: Package with AnyKernel3
+      - name: Package Image & DTB
         run: |
-          git clone --depth=1 https://github.com AnyKernel3
-          cp out/arch/arm64/boot/Image AnyKernel3/
-          
-          # Настройка AnyKernel3 под Galaxy S8+ (dream2lte)
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=/dev/block/platform/11120000.ufs/by-name/BOOT;|g' AnyKernel3/anykernel.sh
-          
-          cd AnyKernel3
-          zip -r9 ../Kernel-dream2lte-LOS24-KSUNext.zip * -x .git README.md *placeholder
+          mkdir -p release
+          cp out/arch/arm64/boot/Image release/
+          cp out/arch/arm64/boot/dtb.img release/ || true
 
       - name: Upload Kernel Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Kernel-dream2lte-LOS24-KSUNext
-          path: Kernel-dream2lte-LOS24-KSUNext.zip
+          name: kernel-${{ github.event.inputs.device }}-aosp17
+          path: release/
