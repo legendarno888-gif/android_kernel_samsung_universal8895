@@ -1,0 +1,84 @@
+name: Build Kernel dream2lte (LineageOS 24 + KSU-Next)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - aosp17-ksu-next
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 python-is-python3 zip unzip wget
+
+      - name: Download Proton Clang
+        run: |
+          git clone --depth=1 https://github.com clang
+
+      - name: Configure defconfig (LMK + KSU-Next + OverlayFS)
+        run: |
+          DEFCONFIG="arch/arm64/configs/exynos8895-dream2lte_defconfig"
+          
+          # Проверка, если defconfig называется иначе (например, lineage_dream2lte_defconfig)
+          if [ ! -f "$DEFCONFIG" ]; then
+            DEFCONFIG=$(find arch/arm64/configs -name "*dream2lte*defconfig" | head -n 1)
+          fi
+          echo "Using defconfig: $DEFCONFIG"
+          
+          # Отключаем ZRAM и включаем классический LMK под 4 ГБ ОЗУ
+          ./scripts/config --file $DEFCONFIG -d ZRAM -d ZSMALLOC -d CRYPTO_LZ4 -e ANDROID_LOW_MEMORY_KILLER
+          
+          # Включаем KPROBES, KernelSU и поддержку модулей (OverlayFS + tmpfs xattr)
+          ./scripts/config --file $DEFCONFIG \
+            -e KPROBES \
+            -e HAVE_KPROBES \
+            -e KPROBE_EVENTS \
+            -e KSU \
+            -e OVERLAY_FS \
+            -e TMPFS_XATTR \
+            -e TMPFS_POSIX_ACL
+
+      - name: Compile Kernel
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export PATH="$PWD/clang/bin:$PATH"
+          
+          DEFCONFIG_NAME=$(basename $(find arch/arm64/configs -name "*dream2lte*defconfig" | head -n 1))
+          
+          make O=out ARCH=arm64 $DEFCONFIG_NAME
+          make -j$(nproc --all) O=out \
+            ARCH=arm64 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnueabi- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+      - name: Package with AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com AnyKernel3
+          cp out/arch/arm64/boot/Image AnyKernel3/
+          
+          # Настройка AnyKernel3 под Galaxy S8+ (dream2lte)
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=/dev/block/platform/11120000.ufs/by-name/BOOT;|g' AnyKernel3/anykernel.sh
+          
+          cd AnyKernel3
+          zip -r9 ../Kernel-dream2lte-LOS24-KSUNext.zip * -x .git README.md *placeholder
+
+      - name: Upload Kernel Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kernel-dream2lte-LOS24-KSUNext
+          path: Kernel-dream2lte-LOS24-KSUNext.zip
