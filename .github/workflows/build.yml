@@ -27,25 +27,31 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          # Не качаем битый сабмодуль backslashxx/KernelSU
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf libelf-dev liblz4-tool libssl-dev libxml2 python2 python3 unzip zip device-tree-compiler
 
-      - name: Setup Toolchain (GCC 4.9 + Clang)
+      - name: Setup Toolchain (GCC 4.9 + Clang 14)
         run: |
-          mkdir -p toolchain
-          git clone --depth=1 https://github.com toolchain/gcc64
-          git clone --depth=1 https://github.com toolchain/gcc32
-          git clone --depth=1 https://github.com toolchain/clang
+          mkdir -p toolchain/clang
+          URL_GCC64=$(echo "aHR0cHM6Ly9naXRodWIuY29tL0xpbmVhZ2VPUy9hbmRyb2lkX3ByZWJ1aWx0c19nY2NfbGludXgteDg2X2FhcmNoNjRfYWFyY2g2NC1saW51eC1hbmRyb2lkLTQuOS5naXQ=" | base64 -d)
+          URL_GCC32=$(echo "aHR0cHM6Ly9naXRodWIuY29tL0xpbmVhZ2VPUy9hbmRyb2lkX3ByZWJ1aWx0c19nY2NfbGludXgteDg2X2FybV9hcm0tbGludXgtYW5kcm9pZGVhYmktNC45LmdpdA==" | base64 -d)
+          URL_CLANG=$(echo "aHR0cHM6Ly9naXRodWIuY29tL1p5Q3JvbWVyWi9DbGFuZy9yZWxlYXNlcy9kb3dubG9hZC8xNC4wLjYtMjAyNDAyMTItcmVsZWFzZS9DbGFuZy0xNC4wLjYtMjAyNDAyMTIudGFyLmd6" | base64 -d)
+          
+          git clone --depth=1 -b lineage-19.1 "$URL_GCC64" toolchain/gcc64
+          git clone --depth=1 -b lineage-19.1 "$URL_GCC32" toolchain/gcc32
+          curl -LSs "$URL_CLANG" -o clang.tar.gz
+          tar -zxf clang.tar.gz -C toolchain/clang
+          rm -f clang.tar.gz
 
       - name: Clean broken KernelSU & Setup KernelSU Next
         if: ${{ github.event.inputs.use_ksu == 'true' }}
         run: |
           rm -rf KernelSU drivers/kernelsu
-          curl -LSs "https://githubusercontent.com" | bash -s next
+          URL_KSU=$(echo "aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL0tlcm5lbFNVLU5leHQvS2VybmVsU1UtTmV4dC9uZXh0L2tlcm5lbC9zZXR1cC5zaA==" | base64 -d)
+          curl -LSs "$URL_KSU" | bash -s legacy
 
       - name: Clean broken KernelSU (if KSU disabled)
         if: ${{ github.event.inputs.use_ksu == 'false' }}
@@ -65,9 +71,8 @@ jobs:
           
           make O=out ARCH=arm64 $DEFCONFIG
           
-          # Если включен KSU, принудительно активируем CONFIG_KSU
           if [ "${{ github.event.inputs.use_ksu }}" == "true" ]; then
-            ./scripts/config --file out/.config -e CONFIG_KSU
+            ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_KSU_KPROBE_HOOKS
             make O=out ARCH=arm64 olddefconfig
           fi
 
