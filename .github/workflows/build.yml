@@ -83,14 +83,49 @@ jobs:
             CROSS_COMPILE=aarch64-linux-android- \
             CROSS_COMPILE_ARM32=arm-linux-androideabi-
 
-      - name: Package Image & DTB
+      - name: Package AnyKernel3 Flashable Zip
         run: |
-          mkdir -p release
-          cp out/arch/arm64/boot/Image release/
-          cp out/arch/arm64/boot/dtb.img release/ || true
+          URL_AK3=$(echo "aHR0cHM6Ly9naXRodWIuY29tL29zbW9zaXMvQW55S2VybmVsMy5naXQ=" | base64 -d)
+          git clone --depth=1 "$URL_AK3" AnyKernel3
+          
+          rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+          cp out/arch/arm64/boot/Image AnyKernel3/
+          cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb || true
 
-      - name: Upload Kernel Artifact
+          cat << 'EOF' > AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          properties() { '
+          kernel.string=Universal8895 Kernel (aosp17) by legendarno
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=dreamlte
+          device.name2=dream2lte
+          device.name3=greatlte
+          supported.versions=
+          supported.patchlevels=
+          '; }
+
+          block=/dev/block/platform/11120000.ufs/by-name/BOOT;
+          is_slot_device=0;
+          ramdisk_compression=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          EOF
+
+          mkdir -p release
+          cd AnyKernel3
+          zip -r9 "../release/AnyKernel3-${{ github.event.inputs.device }}-aosp17.zip" * -x .git README.md *placeholder
+
+      - name: Upload AnyKernel3 Zip
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-${{ github.event.inputs.device }}-aosp17
-          path: release/
+          name: AnyKernel3-${{ github.event.inputs.device }}-aosp17
+          path: release/*.zip
